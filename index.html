@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sentinel Asia EOR GIS Viewer</title>
+    <style>
+        body {
+            font-family: 'Helvetica Neue', Arial, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #2c3e50;
+            text-align: center;
+            margin-bottom: 8px;
+        }
+        .api-info {
+            text-align: center;
+            color: #666;
+            font-size: 0.9em;
+            margin-bottom: 24px;
+        }
+        .api-info a { color: #2c3e50; }
+        form {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            justify-content: center;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        select, input[type="date"] {
+            padding: 8px;
+            border-radius: 4px;
+            border: 1px solid #ccc;
+            font-size: 1em;
+        }
+        label.toggle {
+            font-size: 0.95em;
+            color: #333;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        button {
+            padding: 8px 16px;
+            border-radius: 4px;
+            border: none;
+            background-color: #2c3e50;
+            color: #fff;
+            font-size: 1em;
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #34495e;
+        }
+        #eorData {
+            margin-top: 20px;
+        }
+        .summary {
+            color: #555;
+            margin-bottom: 10px;
+        }
+        .eor-item {
+            border: 1px solid #ddd;
+            padding: 15px;
+            margin-bottom: 15px;
+            border-radius: 4px;
+            background-color: #fff;
+            line-height: 1.6;
+        }
+        .loading {
+            text-align: center;
+            padding: 20px;
+            font-size: 1.2em;
+            color: #666;
+        }
+        .error {
+            color: #e74c3c;
+            text-align: center;
+            padding: 20px;
+        }
+        .gis-files {
+            margin-top: 10px;
+            padding: 10px;
+            background-color: #f8f9fa;
+            border-radius: 4px;
+        }
+        .gis-file-item {
+            display: flex;
+            align-items: center;
+            margin: 5px 0;
+            padding: 8px;
+            background-color: #fff;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        .gis-file-item a {
+            margin-left: 10px;
+            color: #2c3e50;
+            text-decoration: none;
+            word-break: break-all;
+        }
+        .gis-file-item a:hover {
+            text-decoration: underline;
+        }
+        .file-type {
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 0.8em;
+            color: white;
+            background-color: #3498db;
+            min-width: 36px;
+            text-align: center;
+            flex-shrink: 0;
+        }
+        .file-type.kmz { background-color: #e74c3c; }
+        .file-type.zip { background-color: #2ecc71; }
+        .file-type.shp { background-color: #f1c40f; }
+        .file-type.img { background-color: #9b59b6; }
+        .file-type.other { background-color: #7f8c8d; }
+        .file-desc {
+            display: block;
+            color: #888;
+            font-size: 0.85em;
+        }
+        .download-button {
+            margin-left: 10px;
+            padding: 4px 8px;
+            background-color: #3498db;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.9em;
+            flex-shrink: 0;
+        }
+        .download-button:hover {
+            background-color: #2980b9;
+        }
+        .download-link {
+            flex-grow: 1;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Sentinel Asia EOR GIS Viewer</h1>
+        <div class="api-info">
+            API: <a id="apiLink" href="#" target="_blank" rel="noopener"></a>
+            （<a id="docsLink" href="#" target="_blank" rel="noopener">API ドキュメント</a>）
+        </div>
+        <form id="searchForm">
+            <select id="countrySelect" required>
+                <option value="">国を選択</option>
+            </select>
+            <input type="date" id="startDate" required>
+            <input type="date" id="endDate">
+            <label class="toggle">
+                <input type="checkbox" id="gisOnly" checked>
+                GISデータのみ表示
+            </label>
+            <button type="submit">検索</button>
+        </form>
+        <div id="eorData">
+            <div class="loading">国リストを取得中...</div>
+        </div>
+    </div>
+
+    <script>
+        // ===== API 設定 =====
+        const API_BASE = 'https://api.sentinel-asia.org';
+
+        const countrySelect = document.getElementById('countrySelect');
+        const eorDataDiv = document.getElementById('eorData');
+        const searchForm = document.getElementById('searchForm');
+        const startDateInput = document.getElementById('startDate');
+        const endDateInput = document.getElementById('endDate');
+        const gisOnlyInput = document.getElementById('gisOnly');
+
+        // 直近の検索結果（GISフィルタ切替時に再描画するため保持）
+        let lastEvents = null;
+
+        const GIS_EXTS = ['kmz', 'kml', 'zip', 'shp', 'shx', 'dbf', 'prj', 'tif', 'tiff', 'geojson'];
+        const IMG_EXTS = ['png', 'jpg', 'jpeg', 'gif'];
+
+        // API 情報の表示
+        document.getElementById('apiLink').textContent = API_BASE;
+        document.getElementById('apiLink').href = API_BASE;
+        document.getElementById('docsLink').href = `${API_BASE}/docs`;
+
+        // HTML エスケープ
+        function esc(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        // デフォルトの日付を設定
+        function setDefaultDates() {
+            const today = new Date();
+            const defaultStartDate = new Date('2007-01-01');
+
+            startDateInput.value = defaultStartDate.toISOString().split('T')[0];
+            endDateInput.value = today.toISOString().split('T')[0];
+        }
+
+        // 国リスト取得  GET /get_countries
+        async function fetchCountries() {
+            try {
+                const res = await fetch(`${API_BASE}/get_countries`);
+                if (!res.ok) throw new Error(`国リストの取得に失敗しました (HTTP ${res.status})`);
+                const countries = await res.json();
+                countries.sort((a, b) => a.name.localeCompare(b.name));
+                countrySelect.innerHTML = '<option value="">国を選択</option>' +
+                    countries.map(c => `<option value="${esc(c.iso3)}">${esc(c.name)} (${esc(c.iso3)})</option>`).join('');
+                eorDataDiv.innerHTML = '';
+            } catch (err) {
+                eorDataDiv.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+            }
+        }
+
+        // EORイベント取得  GET /get_events
+        async function fetchEvents(countryIso3, startDate, endDate) {
+            eorDataDiv.innerHTML = '<div class="loading">EOR情報を取得中...</div>';
+            try {
+                const params = new URLSearchParams({
+                    countryiso3s: countryIso3,
+                    start_date: startDate.replace(/-/g, ''),
+                });
+                if (endDate) params.append('end_date', endDate.replace(/-/g, ''));
+                const res = await fetch(`${API_BASE}/get_events?${params.toString()}`);
+                if (!res.ok) throw new Error(`EOR情報の取得に失敗しました (HTTP ${res.status})`);
+                const events = await res.json();
+                // 発生日の新しい順に並べる
+                events.sort((a, b) => (b.occurrence_date || '').localeCompare(a.occurrence_date || ''));
+                lastEvents = events;
+                displayEORData(events);
+            } catch (err) {
+                lastEvents = null;
+                eorDataDiv.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+            }
+        }
+
+        // EORデータ表示
+        function displayEORData(events) {
+            if (!events || events.length === 0) {
+                eorDataDiv.innerHTML = '<div class="error">該当するEOR情報がありません</div>';
+                return;
+            }
+            const gisOnly = gisOnlyInput.checked;
+            let html = `<div class="summary">${events.length} 件のイベントが見つかりました</div>`;
+            events.forEach(ev => {
+                const files = extractFiles(ev, gisOnly);
+                html += `
+                    <div class="eor-item">
+                        <strong>${esc(ev.name || '名称不明')}</strong><br>
+                        <span>発生日: ${esc(ev.occurrence_date || '-')} / SA発動日: ${esc(ev.sa_activation_date || '-')} / 災害種別: ${esc(ev.disaster_type || '-')}</span><br>
+                        <span>国: ${esc(ev.country || '-')}${ev.country_iso3 ? ` (${esc(ev.country_iso3)})` : ''} / 要請者: ${esc(ev.requester || '-')}</span><br>
+                        <span>GLIDE番号: ${esc(ev.glide_number || '-')} / Charter発動: ${esc(ev.escalation_to_charter || '-')}</span><br>
+                        ${ev.url ? `<a href="${esc(ev.url)}" target="_blank" rel="noopener">詳細ページ</a>` : ''}
+                        ${files.length > 0 ? `
+                            <div class="gis-files">
+                                <strong>${gisOnly ? 'GISデータ' : 'ファイル'} (${files.length}):</strong>
+                                ${files.map(file => `
+                                    <div class="gis-file-item">
+                                        <span class="file-type ${getFileTypeClass(file.type)}">${esc(file.type.toUpperCase() || '?')}</span>
+                                        <a href="${esc(file.url)}" target="_blank" rel="noopener" class="download-link">
+                                            ${esc(getFileName(file.url))}
+                                            ${file.name ? `<span class="file-desc">${esc(file.name)}</span>` : ''}
+                                        </a>
+                                        <button type="button" class="download-button"
+                                                data-url="${esc(file.url)}" data-filename="${esc(getFileName(file.url))}">
+                                            ダウンロード
+                                        </button>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : `<div class="gis-files">${gisOnly ? 'GISデータはありません' : 'ファイルはありません'}</div>`}
+                    </div>
+                `;
+            });
+            eorDataDiv.innerHTML = html;
+        }
+
+        // ファイルの抽出
+        // 新API: event.files = [{ name, description, url, file_type }]
+        // 旧API互換: event.products = [{ url }]
+        function extractFiles(event, gisOnly) {
+            const raw = Array.isArray(event.files) && event.files.length > 0
+                ? event.files
+                : (Array.isArray(event.products) ? event.products : []);
+            const seen = new Set();
+            const files = [];
+            raw.forEach(f => {
+                if (!f || !f.url || seen.has(f.url)) return;
+                seen.add(f.url);
+                const type = (f.file_type || getExt(f.url)).toLowerCase();
+                if (gisOnly && !GIS_EXTS.includes(type)) return;
+                files.push({ url: f.url, name: f.name || '', type });
+            });
+            return files;
+        }
+
+        // URL から拡張子を取得
+        function getExt(url) {
+            const path = url.split(/[?#]/)[0];
+            const last = path.split('/').pop();
+            return last.includes('.') ? last.split('.').pop().toLowerCase() : '';
+        }
+
+        // ファイルタイプのクラス名取得
+        function getFileTypeClass(type) {
+            if (type === 'kmz' || type === 'kml') return 'kmz';
+            if (type === 'zip') return 'zip';
+            if (['shp', 'shx', 'dbf', 'prj'].includes(type)) return 'shp';
+            if (IMG_EXTS.includes(type)) return 'img';
+            if (GIS_EXTS.includes(type)) return '';
+            return 'other';
+        }
+
+        // ファイル名の取得
+        function getFileName(url) {
+            return decodeURIComponent(url.split(/[?#]/)[0].split('/').pop());
+        }
+
+        // ファイルダウンロード処理
+        // CORS で fetch できない場合は新しいタブで開く
+        async function downloadFile(url, filename) {
+            try {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                const downloadUrl = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = downloadUrl;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                window.URL.revokeObjectURL(downloadUrl);
+                document.body.removeChild(a);
+            } catch (error) {
+                window.open(url, '_blank', 'noopener');
+            }
+        }
+
+        // ダウンロードボタン（イベント委譲）
+        eorDataDiv.addEventListener('click', e => {
+            const btn = e.target.closest('.download-button');
+            if (!btn) return;
+            downloadFile(btn.dataset.url, btn.dataset.filename);
+        });
+
+        // GISのみ表示の切替
+        gisOnlyInput.addEventListener('change', () => {
+            if (lastEvents) displayEORData(lastEvents);
+        });
+
+        // 検索フォーム送信時
+        searchForm.addEventListener('submit', function(e) {
+            e.preventDefault();
+            const countryIso3 = countrySelect.value;
+            const startDate = startDateInput.value;
+            const endDate = endDateInput.value;
+            if (!countryIso3 || !startDate) {
+                eorDataDiv.innerHTML = '<div class="error">国と開始日を選択してください</div>';
+                return;
+            }
+            fetchEvents(countryIso3, startDate, endDate);
+        });
+
+        // 初期化
+        setDefaultDates();
+        fetchCountries();
+    </script>
+</body>
+</html>
